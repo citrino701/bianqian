@@ -217,6 +217,7 @@ body.offc #hcenter{display:block}
 body.multi #hbar{bottom:70px}
 
 /* ---------- formas e menu do botão direito ---------- */
+.item.snap{outline:2px dashed var(--accent)!important;outline-offset:5px}
 #shapes{position:absolute;left:0;top:0;width:0;height:0;z-index:5;pointer-events:none}
 .shape{position:absolute;pointer-events:none}
 .shape svg{display:block;overflow:visible}
@@ -780,6 +781,7 @@ function drawLinks(){
     }
     return `<path class="${c}" marker-end="url(#seta)" d="${curve(p, np, q, nq, d)}"/><circle cx="${p.x}" cy="${p.y}" r="3"/>`;
   }).join('');
+  updateShapes();
   linksSvg.innerHTML = `<defs><marker id="seta" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" style="fill:var(--link);stroke:none"/></marker></defs>` + paths;
 }
 let linksRaf;
@@ -925,16 +927,25 @@ vp.addEventListener('pointerdown', e => {
   // clicou fora do que estava editando: termina a edição (alguns cliques aqui não tiram o foco sozinhos)
   if (editing && !(els.get(editing) && els.get(editing).contains(e.target))) finishEdit();
   if (document.activeElement && document.activeElement !== document.body && !e.target.closest('#comp, #prof') && typing(document.activeElement) && !document.activeElement.classList.contains('ed')) document.activeElement.blur();
-  const shapeEl = e.target.closest('.shape');
+  let shapeEl = e.target.closest('.shape');
+  if (shapeEl && !e.target.closest('.hd') && selShape !== shapeEl.dataset.sid){
+    // forma passando por cima de um post: o clique vai pro post (clique na forma fora dos posts, ou no botão direito, pra pegá-la)
+    const under = document.elementsFromPoint(e.clientX, e.clientY).find(x => x.closest && x.closest('.item'));
+    if (under){ shapeEl = null; const t = under.closest('.item'); Object.defineProperty(e, 'target', { value: under, configurable: true }); }
+  }
   if (shapeEl && isOwner){ // formas: mover ou puxar as alças
     e.preventDefault();
     if (editing) finishEdit();
     const sid = shapeEl.dataset.sid, it = byId(sid), hd = e.target.closest('.hd');
     if (selShape !== sid) selectShape(sid);
-    drag = { type: 'shape', sid, handle: hd ? hd.dataset.h : null, sx: e.clientX, sy: e.clientY, o: { x: it.dx || 0, y: it.dy || 0, w: it.w || 0, h: it.h || 0 }, shift: e.shiftKey };
+    let target = it;
     if (e.altKey && !hd){ // alt + arrastar duplica a forma também
-      const n = JSON.parse(JSON.stringify(it)); n.id = uid(); n.created = Date.now(); S.items.push(n); drag.sid = n.id; selectShape(n.id);
+      shapeGeom(it);
+      const n = JSON.parse(JSON.stringify(it)); n.id = uid(); n.created = Date.now(); S.items.push(n); target = n; selectShape(n.id);
     }
+    // a alça puxada solta só aquela ponta; o resto continua grudado até soltar o mouse
+    materialize(target);
+    drag = { type: 'shape', sid: target.id, handle: hd ? hd.dataset.h : null, sx: e.clientX, sy: e.clientY, o: { x: target.dx || 0, y: target.dy || 0, w: target.w || 0, h: target.h || 0 }, shift: e.shiftKey };
     return;
   }
   if (selShape){ selShape = null; renderShapes(); }
@@ -1029,7 +1040,7 @@ window.addEventListener('pointermove', e => {
       if (drag.handle === 'a'){ it.dx += it.w - nw; it.dy += it.h - nh; }
       it.w = nw; it.h = nh;
     }
-    drawShape(el, it); return;
+    drawShape(el, it); snapHint(it, drag.handle); return;
   }
   const it = byId(drag.id), el = els.get(drag.id);
   if (!it || !el) return;
@@ -1060,6 +1071,11 @@ window.addEventListener('pointerup', () => {
   vp.classList.remove('panning', 'moving', 'sizing');
   marquee.style.display = 'none';
   if (d.type === 'box') return;
+  if (d.type === 'shape'){
+    const it = byId(d.sid);
+    if (it){ attachShape(it); const el = shapeEls.get(it.id); if (el) drawShape(el, it); }
+    snapHint(null); save(); return;
+  }
   if (d.dup) toast(d.ids.length > 1 ? `${d.ids.length} posts duplicados` : `duplicado #${d.ids[0]}`, 'desfazer', () => { S.items = S.items.filter(i => !d.ids.includes(i.id)); select(null); renderAll(); save(); });
   (d.ids || (d.id ? [d.id] : [])).forEach(g => {
     const el = els.get(g); if (el) el.classList.remove('dragging');
@@ -1177,7 +1193,7 @@ function renderShapes(){
 function drawShape(el, it){
   const st = it.style || {}, kind = st.shape, P = 16, sw = st.sw || 3;
   const col = st.color || 'var(--accent)';
-  const x = it.dx || 0, y = it.dy || 0, w = it.w || 0, h = it.h || 0;
+  const { x, y, w, h } = shapeGeom(it);
   const L = Math.min(x, x + w) - P, T = Math.min(y, y + h) - P, W = Math.abs(w) + 2 * P, H = Math.abs(h) + 2 * P;
   Object.assign(el.style, { left: L + 'px', top: T + 'px', width: W + 'px', height: H + 'px' });
   const x1 = x - L, y1 = y - T, x2 = x + w - L, y2 = y + h - T;
@@ -1203,6 +1219,75 @@ function drawShape(el, it){
     `<g class="hit" fill="none" stroke="transparent" stroke-width="${sw + 16}">${g}</g></svg>` +
     (selShape === it.id && isOwner ? hds : '');
 }
+/* formas grudadas nos posts:
+   - ponta de linha/seta solta em cima (ou perto) de um post → style.a / style.b = { id, fx, fy } (posição relativa no post)
+   - quadrado/círculo com o centro em cima de um post → style.p = { id, ox, oy } (distância do canto do post)
+   Se o post andar, crescer ou mudar de lugar no feed, a forma vai junto. */
+function anchorPt(an){
+  const el = an && els.get(an.id); if (!el) return null;
+  const R = rectOf(el); return { x: R.l + an.fx * R.w, y: R.t + an.fy * R.h };
+}
+function shapeGeom(it){
+  const st = it.style || {};
+  let x = it.dx || 0, y = it.dy || 0, w = it.w || 0, h = it.h || 0;
+  if (st.shape === 'line' || st.shape === 'arrow'){
+    let x2 = x + w, y2 = y + h;
+    const A = anchorPt(st.a), B = anchorPt(st.b);
+    if (A){ x = A.x; y = A.y; }
+    if (B){ x2 = B.x; y2 = B.y; }
+    w = x2 - x; h = y2 - y;
+  } else if (st.p){
+    const el = els.get(st.p.id);
+    if (el){ const R = rectOf(el); x = R.l + st.p.ox; y = R.t + st.p.oy; }
+  }
+  // guarda a última posição real (vale se o post sumir por um filtro ou for apagado)
+  it.dx = Math.round(x); it.dy = Math.round(y); it.w = Math.round(w); it.h = Math.round(h);
+  return { x, y, w, h };
+}
+function postNear(pt, margin){ // post embaixo de um ponto (ou a até `margin` px dele)
+  let best = null, bd = Infinity, ba = Infinity;
+  els.forEach((el, id) => {
+    const R = rectOf(el);
+    const dx = Math.max(R.l - pt.x, 0, pt.x - R.r), dy = Math.max(R.t - pt.y, 0, pt.y - R.b), d = Math.hypot(dx, dy);
+    if (d > margin) return;
+    const area = R.w * R.h;
+    if (d < bd || (d === bd && area < ba)){ best = id; bd = d; ba = area; }
+  });
+  return best;
+}
+function materialize(it){ // solta a forma dos posts (pra arrastar), mantendo onde ela está
+  shapeGeom(it);
+  it.style = { ...(it.style || {}) };
+  delete it.style.a; delete it.style.b; delete it.style.p;
+}
+function attachShape(it){ // gruda nos posts que estiverem embaixo
+  const st = it.style = { ...(it.style || {}) };
+  const x = it.dx || 0, y = it.dy || 0, w = it.w || 0, h = it.h || 0;
+  if (st.shape === 'line' || st.shape === 'arrow'){
+    [['a', { x, y }], ['b', { x: x + w, y: y + h }]].forEach(([k, pt]) => {
+      const id = postNear(pt, 28);
+      if (id){ const R = rectOf(els.get(id)); st[k] = { id, fx: +((pt.x - R.l) / R.w).toFixed(4), fy: +((pt.y - R.t) / R.h).toFixed(4) }; }
+      else delete st[k];
+    });
+  } else {
+    const id = postNear({ x: x + w / 2, y: y + h / 2 }, 40);
+    if (id){ const R = rectOf(els.get(id)); st.p = { id, ox: Math.round(x - R.l), oy: Math.round(y - R.t) }; }
+    else delete st.p;
+  }
+}
+function snapHint(it, handle){ // mostra em qual post a forma vai grudar
+  const ids = new Set();
+  if (it){
+    const x = it.dx || 0, y = it.dy || 0, w = it.w || 0, h = it.h || 0, k = (it.style || {}).shape;
+    if (k === 'line' || k === 'arrow'){
+      if (handle !== 'b'){ const a = postNear({ x, y }, 28); if (a) ids.add(a); }
+      if (handle !== 'a'){ const b = postNear({ x: x + w, y: y + h }, 28); if (b) ids.add(b); }
+    } else { const c = postNear({ x: x + w / 2, y: y + h / 2 }, 40); if (c) ids.add(c); }
+  }
+  els.forEach((el, id) => el.classList.toggle('snap', ids.has(id)));
+}
+function updateShapes(){ shapeEls.forEach((el, id) => { const it = byId(id); if (it && !(drag && drag.sid === id)) drawShape(el, it); }); }
+
 function selectShape(id){
   selShape = id;
   if (id && selSet.size){ selSet = new Set(); S.sel = null; paintSel(); }
@@ -1213,7 +1298,7 @@ function newShape(kind, P){
   const w = line ? 180 : kind === 'circle' ? 140 : 190, h = line ? 0 : kind === 'circle' ? 140 : 120;
   const it = { id: uid(), type: 'shape', created: Date.now(), text: '', style: { shape: kind, sw: 3 },
     dx: Math.round(P.x - w / 2), dy: Math.round(P.y - h / 2), w, h };
-  S.items.push(it); selectShape(it.id); save();
+  S.items.push(it); attachShape(it); selectShape(it.id); save();
 }
 function removeShape(id){
   const it = byId(id); if (!it) return;
