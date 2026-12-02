@@ -217,7 +217,6 @@ body.offc #hcenter{display:block}
 body.multi #hbar{bottom:70px}
 
 /* ---------- formas e menu do botão direito ---------- */
-.item.snap{outline:2px dashed var(--accent)!important;outline-offset:5px}
 #shapes{position:absolute;left:0;top:0;width:0;height:0;z-index:5;pointer-events:none}
 .shape{position:absolute;pointer-events:none}
 .shape svg{display:block;overflow:visible}
@@ -1183,6 +1182,8 @@ const SHAPE_COLORS = ['', '#ff4f8b', '#ffb020', '#4ade80', '#38bdf8', '#a78bfa',
 function renderShapes(){
   shapesLayer.innerHTML = ''; shapeEls.clear();
   S.items.filter(i => i.type === 'shape').forEach(it => {
+    const r = (it.style || {}).ref; // formas antigas (ou cujo post foi apagado) ganham uma referência no feed
+    if (!S.filter && (!r || !byId(r.id))) setRef(it);
     const el = document.createElement('div');
     el.className = 'shape' + (selShape === it.id ? ' sel' : '');
     el.dataset.sid = it.id;
@@ -1219,73 +1220,37 @@ function drawShape(el, it){
     `<g class="hit" fill="none" stroke="transparent" stroke-width="${sw + 16}">${g}</g></svg>` +
     (selShape === it.id && isOwner ? hds : '');
 }
-/* formas grudadas nos posts:
-   - ponta de linha/seta solta em cima (ou perto) de um post → style.a / style.b = { id, fx, fy } (posição relativa no post)
-   - quadrado/círculo com o centro em cima de um post → style.p = { id, ox, oy } (distância do canto do post)
-   Se o post andar, crescer ou mudar de lugar no feed, a forma vai junto. */
-function anchorPt(an){
-  const el = an && els.get(an.id); if (!el) return null;
-  const R = rectOf(el); return { x: R.l + an.fx * R.w, y: R.t + an.fy * R.h };
-}
+/* formas acompanham o fluxo do feed:
+   cada forma guarda a distância vertical até o post logo acima dela (style.ref = { id, oy }).
+   Se entrar post novo em cima e o feed descer, a forma desce junto.
+   (arrastar um post na mão não leva a forma: só o fluxo do feed) */
+function slotTop(el){ return el.offsetTop; } // posição do post no feed, sem contar o arrasto manual
 function shapeGeom(it){
   const st = it.style || {};
-  let x = it.dx || 0, y = it.dy || 0, w = it.w || 0, h = it.h || 0;
-  if (st.shape === 'line' || st.shape === 'arrow'){
-    let x2 = x + w, y2 = y + h;
-    const A = anchorPt(st.a), B = anchorPt(st.b);
-    if (A){ x = A.x; y = A.y; }
-    if (B){ x2 = B.x; y2 = B.y; }
-    w = x2 - x; h = y2 - y;
-  } else if (st.p){
-    const el = els.get(st.p.id);
-    if (el){ const R = rectOf(el); x = R.l + st.p.ox; y = R.t + st.p.oy; }
-  }
-  // guarda a última posição real (vale se o post sumir por um filtro ou for apagado)
-  it.dx = Math.round(x); it.dy = Math.round(y); it.w = Math.round(w); it.h = Math.round(h);
+  let x = it.dx || 0, y = it.dy || 0;
+  const w = it.w || 0, h = it.h || 0;
+  const el = st.ref && els.get(st.ref.id);
+  if (el) y = slotTop(el) + st.ref.oy;
+  it.dy = Math.round(y); // guarda a última posição real (vale se o post sumir num filtro ou for apagado)
   return { x, y, w, h };
 }
-function postNear(pt, margin){ // post embaixo de um ponto (ou a até `margin` px dele)
-  let best = null, bd = Infinity, ba = Infinity;
-  els.forEach((el, id) => {
-    const R = rectOf(el);
-    const dx = Math.max(R.l - pt.x, 0, pt.x - R.r), dy = Math.max(R.t - pt.y, 0, pt.y - R.b), d = Math.hypot(dx, dy);
-    if (d > margin) return;
-    const area = R.w * R.h;
-    if (d < bd || (d === bd && area < ba)){ best = id; bd = d; ba = area; }
-  });
-  return best;
-}
-function materialize(it){ // solta a forma dos posts (pra arrastar), mantendo onde ela está
-  shapeGeom(it);
-  it.style = { ...(it.style || {}) };
-  delete it.style.a; delete it.style.b; delete it.style.p;
-}
-function attachShape(it){ // gruda nos posts que estiverem embaixo
+function setRef(it){ // escolhe o post logo acima da forma como referência
   const st = it.style = { ...(it.style || {}) };
-  const x = it.dx || 0, y = it.dy || 0, w = it.w || 0, h = it.h || 0;
-  if (st.shape === 'line' || st.shape === 'arrow'){
-    [['a', { x, y }], ['b', { x: x + w, y: y + h }]].forEach(([k, pt]) => {
-      const id = postNear(pt, 28);
-      if (id){ const R = rectOf(els.get(id)); st[k] = { id, fx: +((pt.x - R.l) / R.w).toFixed(4), fy: +((pt.y - R.t) / R.h).toFixed(4) }; }
-      else delete st[k];
-    });
-  } else {
-    const id = postNear({ x: x + w / 2, y: y + h / 2 }, 40);
-    if (id){ const R = rectOf(els.get(id)); st.p = { id, ox: Math.round(x - R.l), oy: Math.round(y - R.t) }; }
-    else delete st.p;
-  }
+  delete st.a; delete st.b; delete st.p;
+  const top = Math.min(it.dy || 0, (it.dy || 0) + (it.h || 0));
+  let best = null, bt = -Infinity, first = null, ft = Infinity;
+  els.forEach((el, id) => {
+    const t = slotTop(el);
+    if (t <= top && t > bt){ best = id; bt = t; }
+    if (t < ft){ first = id; ft = t; }
+  });
+  const id = best || first;
+  if (id) st.ref = { id, oy: Math.round((it.dy || 0) - slotTop(els.get(id))) };
+  else delete st.ref;
 }
-function snapHint(it, handle){ // mostra em qual post a forma vai grudar
-  const ids = new Set();
-  if (it){
-    const x = it.dx || 0, y = it.dy || 0, w = it.w || 0, h = it.h || 0, k = (it.style || {}).shape;
-    if (k === 'line' || k === 'arrow'){
-      if (handle !== 'b'){ const a = postNear({ x, y }, 28); if (a) ids.add(a); }
-      if (handle !== 'a'){ const b = postNear({ x: x + w, y: y + h }, 28); if (b) ids.add(b); }
-    } else { const c = postNear({ x: x + w / 2, y: y + h / 2 }, 40); if (c) ids.add(c); }
-  }
-  els.forEach((el, id) => el.classList.toggle('snap', ids.has(id)));
-}
+function materialize(it){ shapeGeom(it); }
+function attachShape(it){ setRef(it); }
+function snapHint(){}
 function updateShapes(){ shapeEls.forEach((el, id) => { const it = byId(id); if (it && !(drag && drag.sid === id)) drawShape(el, it); }); }
 
 function selectShape(id){
