@@ -1867,8 +1867,17 @@ $('#authForm').addEventListener('submit', async e => {
   if (error){ msg.textContent = /invalid/i.test(error.message) ? 'email ou senha errados' : /confirm/i.test(error.message) ? 'confirme o email antes de entrar' : error.message; return; }
   closeAuth();
 });
+// "sair" pede confirmação: o primeiro clique só pergunta, o segundo sai de verdade
+let outArm = null;
+function authLabel(){ $('#bAuth').textContent = me ? 'sair' : 'entrar'; }
 $('#bAuth').onclick = async () => {
   if (!me){ openAuth(); return; }
+  if (!outArm){
+    $('#bAuth').textContent = 'sair mesmo?';
+    outArm = setTimeout(() => { outArm = null; authLabel(); }, 3000);
+    return;
+  }
+  clearTimeout(outArm); outArm = null;
   if (pending) await sync();
   await sb.auth.signOut();
   toast('saiu ✦');
@@ -1877,7 +1886,7 @@ $('#lockBtn').onclick = openAuth;
 
 function applyRole(){
   document.body.classList.toggle('ro', !isOwner);
-  $('#bAuth').textContent = me ? 'sair' : 'entrar';
+  authLabel();
   pTitle.contentEditable = pBio.contentEditable = isOwner ? 'true' : 'false';
   const locked = !isOwner && (!S.public || !siteOwner);
   $('#lock').classList.toggle('open', locked);
@@ -1908,7 +1917,7 @@ async function start(){
   starting = (async () => {
     ready = false; setStatus('carregando…');
     try { await loadRemote(); setStatus(''); }
-    catch(e){ setStatus('offline ⚠'); toast('não consegui carregar: ' + (e.message || e), 'tentar de novo', start); }
+    catch(e){ setStatus('offline ⚠'); toast('o banco não respondeu (pode estar acordando, leva uns minutos)', 'tentar de novo', start); }
     ready = true;
     applyRole(); boot(); offerImport();
   })();
@@ -1917,6 +1926,7 @@ async function start(){
 sb.auth.onAuthStateChange((event, session) => {
   const was = me && me.id;
   me = session ? session.user : null;
+  authLabel(); // o botão já mostra o estado certo, mesmo antes do banco responder
   if ((me && me.id) !== was) setTimeout(start, 0);
 });
 
@@ -1931,6 +1941,7 @@ boot(); // desenha com o que tinha em cache enquanto o banco responde
 (async () => {
   const { data } = await sb.auth.getSession();
   me = data.session ? data.session.user : null;
+  authLabel();
   start();
 })();
 }
